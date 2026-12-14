@@ -7,7 +7,11 @@ const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
 
 const upload = require('../middleware/upload');
-const { authenticate, requireAdmin } = require('../middleware/auth');
+const { authenticate, requirePermission } = require('../middleware/auth');
+const roles = require('../config/roles');
+const access = require('../services/accessService');
+
+const { P } = roles;
 const { computeHashes } = require('../services/hashingService');
 const blockchain = require('../services/blockchainService');
 const { indexDocument, removeFromIndex, updateIndex } = require('../services/searchService');
@@ -19,6 +23,8 @@ const { computeMetadataHash } = require('../services/metadataService');
 const integrity = require('../services/integrityService');
 const tor = require('../services/torService');
 const fileMatch = require('../services/fileMatchService');
+const { notifyLater } = require('../services/notificationService');
+const activity = require('../services/activityService');
 
 // Compare MD5, SHA-1 and SHA-256 of a file with the three hashes stored on
 // the ledger. The tamper decision itself uses SHA-256 (in the chaincode);
@@ -37,12 +43,20 @@ function compareAllHashes(ledgerHashes, filePath) {
 }
 
 // ─── POST /api/documents/upload ──────────────────────────────────
-router.post('/upload', authenticate, upload.single('file'), async (req, res) => {
+// Roles with documents.upload; the College Secretary only for the SAU document types
+router.post('/upload', authenticate, requirePermission(P.UPLOAD), upload.single('file'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
 
     const { department, docType, tags } = req.body;
-    const { isPublic, isConfidential, title, resolutionNumber, resolutionDate, summary, recordYear, recordQuarter } = req.body;
+    const { title, resolutionNumber, resolutionDate, summary, recordYear, recordQuarter } = req.body;
+    if (!roles.canUploadType(req.user, tor.docType(docType))) {
+      fs.unlink(req.file.path, () => {});
+      return res.status(403).json({ error: `Your role (${roles.describe(req.user.role).label}) cannot register a ${tor.docType(docType)}. Allowed types: ${(roles.allowedDocTypes(req.user) || []).join(', ')}.` });
+    }
+    // Publishing and classification follow the role; other values are ignored
+    const isPublic = roles.can(req.user, P.PUBLISH) ? req.body.isPublic : 'false';
+    const isConfidential = roles.can(req.user, P.CLASSIFY) ? req.body.isConfidential : 'false';
     if (isPublic === 'true' && isConfidential === 'true') {
       fs.unlink(req.file.path, () => {});
       return res.status(400).json({ error: 'Confidential documents cannot be published on the public page.' });
@@ -143,6 +157,21 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       ip: req.ip,
     });
 
+    const shownName = (publicationRecord && publicationRecord.title) || title || req.file.originalname;
+    activity.log({ req, action: 'document_uploaded', module: 'documents', description: `Added "${shownName}" (${tor.docType(docType)}${isConfidential === 'true' ? ', confidential' : ''}${isPublic === 'true' ? ', posted on the public website' : ''}) and registered it on the blockchain.`, targetId: docId });
+    // Tell everyone who may open it (confidential: only roles that may see confidential records)
+    notifyLater({
+      type: 'document_added',
+      level: 'info',
+      title: `New document: ${shownName}`,
+      message: `${req.user.username} added a ${tor.docType(docType)}${filing.recordYear && filing.recordQuarter ? ` filed under ${filing.recordYear} Quarter ${filing.recordQuarter}` : ''}. It was registered on the blockchain.`,
+      link: `/documents/${docId}`,
+      docId,
+      actor: req.user.username,
+      everyone: true,
+      confidential: isConfidential === 'true' || isConfidential === true,
+    });
+
     res.status(201).json({
       message: 'Document uploaded and registered on blockchain.',
       docId,
@@ -159,16 +188,12 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
 });
 
 // ─── GET /api/documents ───────────────────────────────────────────
-// Admin: all documents | User: only their own
+// Every role sees every document, except confidential ones without
+// documents.viewConfidential
 router.get('/', authenticate, async (req, res) => {
   try {
-    const documents = await blockchain.getAllDocuments();
-    if (req.user.role === 'admin') {
-      return res.json({ documents });
-    }
-    // Regular users only see their own
-    const own = documents.filter(d => d.uploader === req.user.username);
-    res.json({ documents: own });
+    const documents = await access.filterVisible(req.user, await blockchain.getAllDocuments());
+    res.json({ documents });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -178,10 +203,8 @@ router.get('/', authenticate, async (req, res) => {
 router.get('/:id', authenticate, async (req, res) => {
   try {
     const doc = await blockchain.getDocument(req.params.id);
-    // Users can only view their own documents
-    if (req.user.role !== 'admin' && doc.uploader !== req.user.username) {
-      return res.status(403).json({ error: 'Access denied.' });
-    }
+    const denied = await access.viewDenied(req.user, doc.docId);
+    if (denied) return res.status(403).json({ error: denied });
     res.json({ document: doc });
   } catch (err) {
     res.status(404).json({ error: err.message });
@@ -189,7 +212,7 @@ router.get('/:id', authenticate, async (req, res) => {
 });
 
 // ─── GET /api/documents/:id/download[?inline=1][&override=1] ─────
-// Admin: any file | User: only their own uploaded files
+// Any role may open a document it can see (confidential: viewConfidential roles)
 // The stored file and its metadata are re-hashed and checked against the
 // ledger (chaincode VerifyDocument) before every download or view. A tampered
 // document is blocked; an admin can still fetch it with override=1 to investigate.
@@ -201,10 +224,8 @@ router.get('/:id/download', authenticate, async (req, res) => {
     // Get ledger record to check uploader
     const ledgerDoc = await blockchain.getDocument(docId);
 
-    // Permission check
-    if (req.user.role !== 'admin' && ledgerDoc.uploader !== req.user.username) {
-      return res.status(403).json({ error: 'Access denied. You can only download your own documents.' });
-    }
+    const denied = await access.viewDenied(req.user, docId);
+    if (denied) return res.status(403).json({ error: denied });
 
     // Get stored filename from mapping
     const fileInfo = getFileInfo(docId);
@@ -212,7 +233,7 @@ router.get('/:id/download', authenticate, async (req, res) => {
       return res.status(404).json({ error: 'File not found on server. It may have been uploaded before file tracking was enabled.' });
     }
 
-    const override = req.query.override === '1' && req.user.role === 'admin';
+    const override = req.query.override === '1' && roles.can(req.user, P.OVERRIDE);
     const check = await integrity.checkStoredDocument(docId, {
       action: inline ? 'view' : 'download',
       actor: req.user.username,
@@ -225,13 +246,14 @@ router.get('/:id/download', authenticate, async (req, res) => {
       return res.status(503).json({ error: `${check.message} The file is not served until its integrity can be checked.`, integrity: 'error' });
     }
     if (check.status === 'fail' && !override) {
+      activity.log({ req, action: inline ? 'document_view_blocked' : 'document_download_blocked', module: 'documents', description: `Tried to ${inline ? 'open' : 'download'} "${ledgerDoc.filename}"; blocked because it failed the integrity check.`, status: 'failed', targetId: docId });
       return res.status(409).json({
         error: `TAMPERED — ${check.message}`,
         tampered: true,
         reasons: check.reasons,
         expectedHash: check.expectedHash,
         computedHash: check.computedHash,
-        canOverride: req.user.role === 'admin' && !!check.filePath,
+        canOverride: roles.can(req.user, P.OVERRIDE) && !!check.filePath,
       });
     }
 
@@ -240,6 +262,7 @@ router.get('/:id/download', authenticate, async (req, res) => {
       return res.status(404).json({ error: 'File not found on disk.' });
     }
 
+    activity.log({ req, action: inline ? 'document_viewed' : 'document_downloaded', module: 'documents', description: `${inline ? 'Opened' : 'Downloaded'} "${fileInfo.originalFilename}"${override && check.status === 'fail' ? ' (tampered file, opened to investigate)' : ' (integrity check passed)'}.`, status: check.status === 'fail' ? 'warning' : 'success', targetId: docId });
     res.setHeader('X-DocuChain-Integrity', check.status === 'fail' ? 'tampered' : 'intact');
     res.setHeader('Access-Control-Expose-Headers', 'X-DocuChain-Integrity');
     if (inline) {
@@ -343,6 +366,21 @@ async function verifyCopy(req, ledgerDoc, identification = null) {
     actor: req.user.username,
     ip: req.ip,
   });
+  activity.log({ req, action: 'document_checked', module: 'verification', description: `Checked the copy "${req.file.originalname}" against "${ledgerDoc.filename}": ${message.replace(/^⚠\s*/, '')}.`, status: result === 'pass' ? 'success' : result === 'warning' ? 'warning' : 'failed', targetId: docId });
+  // Someone checked a copy that was changed: tell the people who review integrity and the uploader
+  if (result === 'fail' && !metadataTampered) {
+    notifyLater({
+      type: 'altered_copy',
+      level: 'danger',
+      title: `Altered copy found: ${ledgerDoc.filename}`,
+      message: `${req.user.username} checked a copy named "${req.file.originalname}" and it does not match the record on the blockchain. The stored original was not changed.`,
+      link: `/documents/${docId}`,
+      docId,
+      actor: req.user.username,
+      permissions: [P.AUDIT],
+      usernames: [ledgerDoc.uploader],
+    });
+  }
   if (metadataTampered && verificationResult.recorded) {
     integrity.notifyAdmins({ docId, filename: ledgerDoc.filename, action: 'verify', reasons: ['metadata'] }).catch(() => {});
   }
@@ -402,6 +440,7 @@ router.post('/verify', authenticate, upload.single('file'), async (req, res) => 
         actor: req.user.username,
         ip: req.ip,
       });
+      activity.log({ req, action: 'document_checked', module: 'verification', description: `Checked "${req.file.originalname}": not registered on the blockchain.`, status: 'failed' });
       return res.json({
         message,
         notRegistered: true,
@@ -477,9 +516,6 @@ router.post('/:id/verify', authenticate, upload.single('file'), async (req, res)
 // the chaincode's UpdateDocument). The files of older versions stay on the
 // server, so each one can still be downloaded and checked against its hash.
 
-function canAccess(user, ledgerDoc) {
-  return user.role === 'admin' || ledgerDoc.uploader === user.username;
-}
 
 // Ledger version history joined with the stored files
 function buildVersions(ledgerDoc) {
@@ -508,7 +544,8 @@ function buildVersions(ledgerDoc) {
 router.get('/:id/versions', authenticate, async (req, res) => {
   try {
     const ledgerDoc = await blockchain.getDocument(req.params.id);
-    if (!canAccess(req.user, ledgerDoc)) return res.status(403).json({ error: 'Access denied.' });
+    const denied = await access.viewDenied(req.user, ledgerDoc.docId);
+    if (denied) return res.status(403).json({ error: denied });
     const versions = buildVersions(ledgerDoc);
     // Year / quarter the document is filed under in the Repository
     const pubRow = await DocumentPublication.findByPk(ledgerDoc.docId).catch(() => null);
@@ -522,13 +559,14 @@ router.get('/:id/versions', authenticate, async (req, res) => {
 // ─── POST /api/documents/:id/versions ────────────────────────────
 // Upload a new version. The ledger keeps the old hash in the version history
 // and the new MD5 / SHA-1 / SHA-256 become the document's current hashes.
-router.post('/:id/versions', authenticate, upload.single('file'), async (req, res) => {
+// Uploading roles: any document (documents.editAll) or their own uploads
+router.post('/:id/versions', authenticate, requirePermission(P.UPLOAD), upload.single('file'), async (req, res) => {
   const docId = req.params.id;
   let keepFile = false;
   try {
     if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
     const ledgerDoc = await blockchain.getDocument(docId);
-    if (!canAccess(req.user, ledgerDoc)) return res.status(403).json({ error: 'Only the owner or an administrator can upload a new version.' });
+    if (!roles.canEdit(req.user, ledgerDoc)) return res.status(403).json({ error: 'Only the uploader or the Board Secretary can upload a new version of this document.' });
     if (ledgerDoc.status !== 'active') return res.status(400).json({ error: 'This document is deactivated.' });
     if (!getFileInfo(docId)) return res.status(400).json({ error: 'The current file of this document is not on the server.' });
 
@@ -583,6 +621,20 @@ router.post('/:id/versions', authenticate, upload.single('file'), async (req, re
       ip: req.ip,
     });
 
+    const confidential = await access.isConfidential(docId).catch(() => false);
+    activity.log({ req, action: 'document_new_version', module: 'documents', description: `Uploaded version ${newVersion} of "${ledgerDoc.filename}" ("${req.file.originalname}").`, targetId: docId });
+    notifyLater({
+      type: 'new_version',
+      level: 'info',
+      title: `New version of ${ledgerDoc.filename}`,
+      message: `${req.user.username} uploaded version ${newVersion} ("${req.file.originalname}"). Older copies are now outdated.`,
+      link: `/documents/${docId}`,
+      docId,
+      actor: req.user.username,
+      everyone: true,
+      confidential,
+    });
+
     res.status(201).json({
       message: `Version ${newVersion} registered on the blockchain.`,
       version: newVersion,
@@ -608,7 +660,8 @@ router.get('/:id/versions/:version/download', authenticate, async (req, res) => 
     const versionNo = parseInt(req.params.version);
     const inline = req.query.inline === '1';
     const ledgerDoc = await blockchain.getDocument(docId);
-    if (!canAccess(req.user, ledgerDoc)) return res.status(403).json({ error: 'Access denied.' });
+    const denied = await access.viewDenied(req.user, docId);
+    if (denied) return res.status(403).json({ error: denied });
 
     const entry = buildVersions(ledgerDoc).find(v => v.version === versionNo);
     const file = listVersionFiles(docId).find(f => f.version === versionNo);
@@ -619,7 +672,7 @@ router.get('/:id/versions/:version/download', authenticate, async (req, res) => 
 
     const computed = computeHashes(filePath).sha256;
     const intact = computed === entry.sha256;
-    const override = req.query.override === '1' && req.user.role === 'admin';
+    const override = req.query.override === '1' && roles.can(req.user, P.OVERRIDE);
     await integrity.logVerification({
       docId,
       filename: file.originalFilename,
@@ -641,7 +694,7 @@ router.get('/:id/versions/:version/download', authenticate, async (req, res) => 
         reasons: ['file'],
         expectedHash: entry.sha256,
         computedHash: computed,
-        canOverride: req.user.role === 'admin',
+        canOverride: roles.can(req.user, P.OVERRIDE),
       });
     }
 
@@ -661,6 +714,8 @@ router.get('/:id/versions/:version/download', authenticate, async (req, res) => 
 // ─── GET /api/documents/:id/history ──────────────────────────────
 router.get('/:id/history', authenticate, async (req, res) => {
   try {
+    const denied = await access.viewDenied(req.user, req.params.id);
+    if (denied) return res.status(403).json({ error: denied });
     const history = await blockchain.getDocumentHistory(req.params.id);
     res.json({ history });
   } catch (err) {
@@ -669,14 +724,17 @@ router.get('/:id/history', authenticate, async (req, res) => {
 });
 
 // ─── DELETE /api/documents/:id ────────────────────────────────────
-// Admin only
-router.delete('/:id', authenticate, requireAdmin, async (req, res) => {
+// System Administrator only
+router.delete('/:id', authenticate, requirePermission(P.DELETE), async (req, res) => {
   try {
     await blockchain.deactivateDocument(req.params.id, req.user.username);
     await removeFromIndex(req.params.id);
     await publication.hideDocument(req.params.id);
+    activity.log({ req, action: 'document_deactivated', module: 'documents', description: `Deactivated (deleted) the document ${req.params.id}.`, targetId: req.params.id });
+    notifyLater({ type: 'document_added', level: 'warning', title: 'A document was deactivated', message: `${req.user.username} deactivated a document. It no longer appears in Records.`, link: '/audit', docId: req.params.id, actor: req.user.username, permissions: [P.AUDIT] });
     res.json({ message: 'Document deactivated successfully.' });
   } catch (err) {
+    activity.log({ req, action: 'document_deactivated', module: 'documents', description: `Could not deactivate ${req.params.id}: ${err.message}`, status: 'failed', targetId: req.params.id });
     res.status(500).json({ error: err.message });
   }
 });

@@ -2,7 +2,8 @@
 
 const express = require('express');
 const router = express.Router();
-const { authenticate, requireAdmin } = require('../middleware/auth');
+const { authenticate, requirePermission } = require('../middleware/auth');
+const { P } = require('../config/roles');
 const integrity = require('../services/integrityService');
 
 // ─── GET /api/integrity/summary ──────────────────────────────────
@@ -23,8 +24,8 @@ router.get('/summary', authenticate, async (req, res) => {
 });
 
 // ─── GET /api/integrity/logs?docId=&result=&action=&limit= ───────
-// Admin: every verification (pass or fail)
-router.get('/logs', authenticate, requireAdmin, async (req, res) => {
+// Audit roles (Board Secretary, Internal Auditor, Administrator): every verification
+router.get('/logs', authenticate, requirePermission(P.AUDIT), async (req, res) => {
   try {
     const logs = await integrity.listLogs({
       limit: parseInt(req.query.limit) || 200,
@@ -39,7 +40,7 @@ router.get('/logs', authenticate, requireAdmin, async (req, res) => {
 });
 
 // ─── GET /api/integrity/scans ────────────────────────────────────
-router.get('/scans', authenticate, requireAdmin, async (req, res) => {
+router.get('/scans', authenticate, requirePermission(P.AUDIT), async (req, res) => {
   try {
     res.json({ scans: await integrity.listScans(parseInt(req.query.limit) || 10) });
   } catch (err) {
@@ -48,8 +49,8 @@ router.get('/scans', authenticate, requireAdmin, async (req, res) => {
 });
 
 // ─── POST /api/integrity/scan ────────────────────────────────────
-// Admin: run the integrity scan now (it also runs on a schedule)
-router.post('/scan', authenticate, requireAdmin, async (req, res) => {
+// Internal Auditor or Administrator: run the integrity scan now (it also runs on a schedule)
+router.post('/scan', authenticate, requirePermission(P.SCAN), async (req, res) => {
   try {
     const run = integrity.runScan({ trigger: 'manual', startedBy: req.user.username });
     const outcome = await Promise.race([run, new Promise(resolve => setTimeout(() => resolve(null), 60000))]);
@@ -65,7 +66,7 @@ router.post('/scan', authenticate, requireAdmin, async (req, res) => {
 // ─── POST /api/integrity/anchor-metadata ─────────────────────────
 // Admin: write the metadata hash for documents uploaded before metadata
 // hashing existed (documents that already have one are not changed)
-router.post('/anchor-metadata', authenticate, requireAdmin, async (req, res) => {
+router.post('/anchor-metadata', authenticate, requirePermission(P.ANCHOR), async (req, res) => {
   try {
     res.json(await integrity.anchorMissingMetadata(req.user.username));
   } catch (err) {

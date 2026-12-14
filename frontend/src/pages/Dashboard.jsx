@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { getDocuments, getRecords, filingLabel, healthCheck, getTamperedDocuments, downloadDocument, deleteDocument, triggerDownload, readBlobError, TAMPER_REASON_LABELS } from '../services/api'
 import { StatCard, Spinner, PageHeader } from '../components/ui/Components'
+import { P, can, currentUser, roleInfo } from '../constants/roles'
+import RoleWelcome from '../components/RoleWelcome'
 import { isResolution } from '../constants/tor'
 
 export default function Dashboard() {
@@ -15,8 +17,11 @@ export default function Dashboard() {
   const [filing, setFiling] = useState({}) // docId -> { recordYear, recordQuarter }
   const [records, setRecords] = useState([])
 
-  const user = JSON.parse(localStorage.getItem('user') || '{}')
-  const isAdmin = user.role === 'admin'
+  const user = currentUser()
+  const role = roleInfo(user.role)
+  const canOverride = can(user, P.OVERRIDE)
+  const canDelete = can(user, P.DELETE)
+  const seesIntegrity = can(user, P.AUDIT) // tampered count and alert
 
   useEffect(() => {
     async function load() {
@@ -56,9 +61,9 @@ export default function Dashboard() {
         const body = await readBlobError(err)
         if (err.response?.status === 409 && body.tampered) {
           markTampered(doc.docId, body.reasons)
-          if (!(isAdmin && body.canOverride && window.confirm(`${body.error}\n\nThis file is blocked. Open it anyway for investigation? (This is logged.)`))) {
+          if (!(canOverride && body.canOverride && window.confirm(`${body.error}\n\nThis file is blocked. Open it anyway for investigation? (This is logged.)`))) {
             tab?.close()
-            toast.error(isAdmin ? 'Tampered — file blocked.' : 'Tampered — this file is blocked. An administrator has been notified.', { duration: 6000 })
+            toast.error(canOverride ? 'Tampered — file blocked.' : 'Tampered — this file is blocked. An administrator has been notified.', { duration: 6000 })
             return
           }
           res = await downloadDocument(doc.docId, { inline, override: true })
@@ -108,30 +113,33 @@ export default function Dashboard() {
   return (
     <div className="animate-in">
       <PageHeader
-        title="Dashboard"
-        sub={isAdmin ? 'System overview — all documents' : `My documents — ${user.username}`}
-        action={<Link to="/upload"><button className="btn-primary">↑ Upload Document</button></Link>}
+        title="Home"
+        sub={`${role.label} · ${role.office}`}
+        action={can(user, P.UPLOAD) && <Link to="/upload"><button className="btn-primary">↑ Add a document</button></Link>}
       />
 
       {/* System status */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '2rem' }}>
         <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: health ? 'var(--green)' : 'var(--red)' }} />
         <span style={{ fontSize: '12px', color: 'var(--text2)', fontFamily: 'IBM Plex Mono, monospace' }}>
-          {health ? `System operational` : 'Backend offline'}
+          {health ? 'DocuChain is working normally' : 'DocuChain cannot reach its server right now. Please try again in a few minutes or contact the administrator.'}
         </span>
-        {isAdmin && <span className="badge badge-blue" style={{ marginLeft: '8px' }}>Admin</span>}
+        <span className={`badge ${role.badge}`} style={{ marginLeft: '8px' }} title={role.tor}>{role.label}</span>
       </div>
+
+      {/* What this role can do, in plain words */}
+      <RoleWelcome user={user} />
 
       {/* Stats */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginBottom: '2rem' }}>
-        <StatCard label="Total Documents" value={docs.length} sub={isAdmin ? 'On blockchain ledger' : 'Your documents'} color="var(--accent)" />
-        <StatCard label="Intact" value={docs.filter(d => !d.tampered).length} sub="Verified clean" color="var(--green)" />
-        {isAdmin && <StatCard label="Tampered" value={tampered.length} sub="Integrity violations" color={tampered.length > 0 ? 'var(--red)' : 'var(--text3)'} />}
-        <StatCard label="Active" value={docs.filter(d => d.status === 'active').length} sub="Accessible" color="var(--purple)" />
+        <StatCard label="Total Documents" value={docs.length} sub={can(user, P.VIEW_CONFIDENTIAL) ? 'All records you can open' : 'Non-confidential records'} color="var(--accent)" />
+        <StatCard label="Unchanged" value={docs.filter(d => !d.tampered).length} sub="Same as when they were added" color="var(--green)" />
+        {seesIntegrity && <StatCard label="Tampered" value={tampered.length} sub="Changed after they were added" color={tampered.length > 0 ? 'var(--red)' : 'var(--text3)'} />}
+        <StatCard label="Active" value={docs.filter(d => d.status === 'active').length} sub="In use (not withdrawn)" color="var(--purple)" />
       </div>
 
-      {/* Tampered alert — admin only */}
-      {isAdmin && tampered.length > 0 && (
+      {/* Tampered alert — audit roles */}
+      {seesIntegrity && tampered.length > 0 && (
         <div style={{
           background: 'var(--red-bg)', border: '1px solid var(--status-tampered-border)',
           borderRadius: 'var(--radius-lg)', padding: '1rem 1.25rem',
@@ -139,10 +147,10 @@ export default function Dashboard() {
         }}>
           <span style={{ fontSize: '20px' }}>⚠</span>
           <div>
-            <div style={{ color: 'var(--red)', fontWeight: '500', marginBottom: '2px' }}>Integrity Alert</div>
+            <div style={{ color: 'var(--red)', fontWeight: '500', marginBottom: '2px' }}>Some files were changed</div>
             <div style={{ color: 'var(--text2)', fontSize: '13px' }}>
-              {tampered.length} document(s) failed integrity verification.{' '}
-              <Link to="/audit" style={{ color: 'var(--red)', textDecoration: 'underline' }}>View audit trail →</Link>
+              {tampered.length} document(s) no longer match the original that was recorded. They are blocked until someone checks them.{' '}
+              <Link to="/audit" style={{ color: 'var(--red)', textDecoration: 'underline' }}>See the activity log →</Link>
             </div>
           </div>
         </div>
@@ -156,7 +164,7 @@ export default function Dashboard() {
           <div className="card" style={{ marginBottom: '1.5rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
               <h2 style={{ fontSize: '15px', fontWeight: '500' }}>Records filed in {year}</h2>
-              <Link to="/repository" style={{ fontSize: '12px', color: 'var(--accent)' }}>Open Repository →</Link>
+              <Link to="/repository" style={{ fontSize: '12px', color: 'var(--accent)' }}>Open records →</Link>
             </div>
             <div className="dash-quarters">
               {[1, 2, 3, 4].map(q => {
@@ -179,7 +187,7 @@ export default function Dashboard() {
       <div className="card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
           <h2 style={{ fontSize: '15px', fontWeight: '500' }}>
-            {isAdmin ? 'All Documents' : 'My Documents'}
+            {can(user, P.VIEW_CONFIDENTIAL) ? 'All Documents' : 'Documents (non-confidential)'}
           </h2>
           <Link to="/search" style={{ fontSize: '12px', color: 'var(--accent)' }}>Search →</Link>
         </div>
@@ -188,14 +196,16 @@ export default function Dashboard() {
           <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--text3)' }}>
             <div style={{ fontSize: '32px', marginBottom: '0.75rem', opacity: 0.3 }}>◈</div>
             <div style={{ color: 'var(--text2)', marginBottom: '4px' }}>No documents yet</div>
-            <Link to="/upload" style={{ fontSize: '13px', color: 'var(--accent)' }}>Upload your first document →</Link>
+            {can(user, P.UPLOAD)
+              ? <Link to="/upload" style={{ fontSize: '13px', color: 'var(--accent)' }}>Add your first document →</Link>
+              : <div style={{ fontSize: '13px' }}>Documents appear here once the Board Secretary or College Secretary adds them.</div>}
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr>
-                  {['Filename', 'Office', 'Type', 'Filed under', 'Uploader', 'Date', 'Status', 'Doc ID', 'Actions'].map(h => (
+                  {['File', 'Office', 'Type', 'Filed under', 'Added by', 'Date added', 'Status', 'Reference ID', 'Actions'].map(h => (
                     <th key={h} style={{
                       textAlign: 'left', padding: '8px 12px',
                       fontSize: '11px', color: 'var(--text3)',
@@ -231,8 +241,8 @@ export default function Dashboard() {
                     </td>
                     <td style={{ padding: '10px 12px' }}>
                       {doc.tampered
-                        ? <span className="badge badge-red" title={(doc.tamperReasons || []).map(r => TAMPER_REASON_LABELS[r] || r).join(', ')}>⚠ TAMPERED</span>
-                        : <span className="badge badge-green">INTACT</span>
+                        ? <span className="badge badge-red" title={`Changed after it was added: ${(doc.tamperReasons || []).map(r => TAMPER_REASON_LABELS[r] || r).join(', ')}`}>⚠ Tampered</span>
+                        : <span className="badge badge-green" title="Still the same as when it was added">✓ Unchanged</span>
                       }
                       {doc.tampered && doc.tamperReasons?.length > 0 && (
                         <div style={{ fontSize: '10px', color: 'var(--red)', marginTop: '3px' }}>{doc.tamperReasons.map(r => TAMPER_REASON_LABELS[r] || r).join(', ')}</div>
@@ -261,44 +271,38 @@ export default function Dashboard() {
                     {/* Actions */}
                     <td style={{ padding: '10px 12px' }}>
                       <div style={{ display: 'flex', gap: '6px' }}>
-                        {/* Download: admin sees all, user sees own */}
-                        {(isAdmin || doc.uploader === user.username) && (
-                          <button
-                            onClick={() => handleDownload(doc, { inline: true })}
-                            disabled={downloading === doc.docId}
-                            title="Open in a new tab (integrity-checked first)"
-                            style={{
-                              background: 'var(--bg4)', border: '1px solid var(--border)',
-                              color: 'var(--text2)', borderRadius: '4px',
-                              padding: '4px 10px', fontSize: '11px', cursor: 'pointer',
-                              opacity: downloading === doc.docId ? 0.5 : 1,
-                            }}
-                          >
-                            View
-                          </button>
-                        )}
-                        {(isAdmin || doc.uploader === user.username) && (
-                          <button
-                            onClick={() => handleDownload(doc)}
-                            disabled={downloading === doc.docId}
-                            style={{
-                              background: 'var(--bg4)', border: '1px solid var(--border)',
-                              color: 'var(--accent)', borderRadius: '4px',
-                              padding: '4px 10px', fontSize: '11px', cursor: 'pointer',
-                              opacity: downloading === doc.docId ? 0.5 : 1,
-                            }}
-                          >
-                            {downloading === doc.docId ? '...' : '↓ Download'}
-                          </button>
-                        )}
-                        {(isAdmin || doc.uploader === user.username) && (
-                          <Link to={`/documents/${doc.docId}`} title="Details, version history and new version upload"
-                            style={{ background: 'var(--bg4)', border: '1px solid var(--border)', color: 'var(--text2)', borderRadius: '4px', padding: '4px 10px', fontSize: '11px', textDecoration: 'none', whiteSpace: 'nowrap' }}>
-                            Versions
-                          </Link>
-                        )}
-                        {/* Delete: admin only */}
-                        {isAdmin && (
+                        {/* The server only lists documents this role may open */}
+                        <button
+                          onClick={() => handleDownload(doc, { inline: true })}
+                          disabled={downloading === doc.docId}
+                          title="Open in a new tab (integrity-checked first)"
+                          style={{
+                            background: 'var(--bg4)', border: '1px solid var(--border)',
+                            color: 'var(--text2)', borderRadius: '4px',
+                            padding: '4px 10px', fontSize: '11px', cursor: 'pointer',
+                            opacity: downloading === doc.docId ? 0.5 : 1,
+                          }}
+                        >
+                          View
+                        </button>
+                        <button
+                          onClick={() => handleDownload(doc)}
+                          disabled={downloading === doc.docId}
+                          style={{
+                            background: 'var(--bg4)', border: '1px solid var(--border)',
+                            color: 'var(--accent)', borderRadius: '4px',
+                            padding: '4px 10px', fontSize: '11px', cursor: 'pointer',
+                            opacity: downloading === doc.docId ? 0.5 : 1,
+                          }}
+                        >
+                          {downloading === doc.docId ? '...' : '↓ Download'}
+                        </button>
+                        <Link to={`/documents/${doc.docId}`} title="Details, version history and new version upload"
+                          style={{ background: 'var(--bg4)', border: '1px solid var(--border)', color: 'var(--text2)', borderRadius: '4px', padding: '4px 10px', fontSize: '11px', textDecoration: 'none', whiteSpace: 'nowrap' }}>
+                          Versions
+                        </Link>
+                        {/* Delete: System Administrator only */}
+                        {canDelete && (
                           <button
                             onClick={() => handleDelete(doc.docId)}
                             style={{

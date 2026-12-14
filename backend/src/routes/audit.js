@@ -2,12 +2,14 @@
 
 const express = require('express');
 const router = express.Router();
-const { authenticate } = require('../middleware/auth');
+const { authenticate, requirePermission } = require('../middleware/auth');
+const { P } = require('../config/roles');
+const access = require('../services/accessService');
 const { getTamperedDocuments, getAllDocuments } = require('../services/blockchainService');
 
 router.get('/tampered', authenticate, async (req, res) => {
   try {
-    const tampered = await getTamperedDocuments();
+    const tampered = await access.filterVisible(req.user, await getTamperedDocuments());
     res.json({ tampered });
   } catch (err) {
     console.error('[Audit Error]', err.message);
@@ -15,9 +17,10 @@ router.get('/tampered', authenticate, async (req, res) => {
   }
 });
 
-router.get('/', authenticate, async (req, res) => {
+// Audit Trail: Board Secretary, Internal Auditor, System Administrator
+router.get('/', authenticate, requirePermission(P.AUDIT), async (req, res) => {
   try {
-    const documents = await getAllDocuments();
+    const documents = await access.filterVisible(req.user, await getAllDocuments());
     res.json({ documents });
   } catch (err) {
     res.status(500).json({ error: err.message });

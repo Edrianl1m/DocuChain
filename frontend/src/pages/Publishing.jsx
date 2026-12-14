@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { getDocuments, getPublications, savePublication } from '../services/api'
 import { PageHeader, Spinner, EmptyState, Alert } from '../components/ui/Components'
+import { P, can, canEdit, currentUser, roleInfo } from '../constants/roles'
 
 const labelStyle = { display: 'block', fontSize: '11px', color: 'var(--text3)', fontFamily: 'IBM Plex Mono, monospace', marginBottom: '6px' }
 
@@ -15,7 +16,7 @@ export function PublicSwitch({ checked, disabled, onChange, label = 'Publish on 
   )
 }
 
-function EditRow({ doc, pub, onSaved, onCancel }) {
+function EditRow({ doc, pub, onSaved, onCancel, canPublish, canClassify }) {
   const [form, setForm] = useState({
     isPublic: pub?.isPublic || false,
     isConfidential: pub?.isConfidential || false,
@@ -64,12 +65,14 @@ function EditRow({ doc, pub, onSaved, onCancel }) {
           <textarea rows={2} value={form.summary} placeholder="One or two sentences for the public page" onChange={e => set('summary', e.target.value)} />
         </div>
         <div style={{ display: 'flex', gap: '1.5rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '1rem' }}>
-          <PublicSwitch checked={form.isPublic && !form.isConfidential} disabled={form.isConfidential} onChange={v => set('isPublic', v)} />
-          <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '13px', cursor: 'pointer' }}>
-            <input type="checkbox" style={{ width: 'auto' }} checked={form.isConfidential}
-              onChange={e => setForm(f => ({ ...f, isConfidential: e.target.checked, isPublic: e.target.checked ? false : f.isPublic }))} />
-            Confidential (never shown publicly)
-          </label>
+          {canPublish && <PublicSwitch checked={form.isPublic && !form.isConfidential} disabled={form.isConfidential} onChange={v => set('isPublic', v)} />}
+          {canClassify && (
+            <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '13px', cursor: 'pointer' }}>
+              <input type="checkbox" style={{ width: 'auto' }} checked={form.isConfidential}
+                onChange={e => setForm(f => ({ ...f, isConfidential: e.target.checked, isPublic: e.target.checked ? false : f.isPublic }))} />
+              Confidential (never shown publicly)
+            </label>
+          )}
         </div>
         <div style={{ display: 'flex', gap: '8px' }}>
           <button className="btn-primary" onClick={save} disabled={saving}>{saving ? 'Saving...' : 'Save'}</button>
@@ -81,6 +84,11 @@ function EditRow({ doc, pub, onSaved, onCancel }) {
 }
 
 export default function Publishing() {
+  // Board Secretary / PIO / Administrator publish; uploaders (College
+  // Secretary) edit the details of their own documents
+  const user = currentUser()
+  const role = roleInfo(user.role)
+  const canPublish = can(user, P.PUBLISH)
   const [docs, setDocs] = useState([])
   const [pubs, setPubs] = useState({})
   const [loading, setLoading] = useState(true)
@@ -93,7 +101,7 @@ export default function Publishing() {
     async function load() {
       try {
         const [docsRes, pubsRes] = await Promise.allSettled([getDocuments(), getPublications()])
-        if (docsRes.status === 'fulfilled') setDocs(docsRes.value.data.documents || [])
+        if (docsRes.status === 'fulfilled') setDocs((docsRes.value.data.documents || []).filter(d => canPublish || canEdit(user, d)))
         else setError(docsRes.reason?.response?.data?.error || 'Could not load documents from the ledger. Is the Fabric network running?')
         if (pubsRes.status === 'fulfilled') {
           const map = {}
@@ -133,8 +141,10 @@ export default function Publishing() {
   return (
     <div className="animate-in">
       <PageHeader
-        title="Public Page"
-        sub={`Choose which resolutions appear on the public page · ${publicCount} published`}
+        title="Public Website"
+        sub={canPublish
+          ? `Choose which resolutions appear on the public page · ${publicCount} published`
+          : `Details of the documents you uploaded · publishing is done by the Board Secretary or the Public Information Officer`}
         action={<Link to="/public" target="_blank"><button className="btn-ghost">Open public page ↗</button></Link>}
       />
 
@@ -143,7 +153,7 @@ export default function Publishing() {
 
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         {docs.length === 0 ? (
-          <EmptyState message="No documents on the ledger" sub="Upload a document first." />
+          <EmptyState message="No documents to manage" sub={canPublish ? 'Upload a document first.' : `As ${role.label} you can edit the documents you uploaded.`} />
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -176,19 +186,22 @@ export default function Publishing() {
                             : <span className="badge badge-yellow">Hidden</span>}
                       </td>
                       <td style={{ padding: '12px 16px' }}>
-                        <PublicSwitch
-                          label={isPublic ? 'Shown' : 'Off'}
-                          checked={isPublic}
-                          disabled={!!pub?.isConfidential || toggling === doc.docId}
-                          onChange={v => quickToggle(doc, v)}
-                        />
+                        {canPublish ? (
+                          <PublicSwitch
+                            label={isPublic ? 'Shown' : 'Off'}
+                            checked={isPublic}
+                            disabled={!!pub?.isConfidential || toggling === doc.docId}
+                            onChange={v => quickToggle(doc, v)}
+                          />
+                        ) : <span style={{ fontSize: '12px', color: 'var(--text3)' }}>{isPublic ? 'Shown' : 'Off'}</span>}
                       </td>
                       <td style={{ padding: '12px 16px', textAlign: 'right' }}>
                         <button className="btn-ghost" style={{ fontSize: '12px', padding: '5px 12px' }} onClick={() => setEditing(editing === doc.docId ? null : doc.docId)}>Edit details</button>
                       </td>
                     </tr>,
                     editing === doc.docId && (
-                      <EditRow key={`${doc.docId}-edit`} doc={doc} pub={pub} onSaved={saved} onCancel={() => setEditing(null)} />
+                      <EditRow key={`${doc.docId}-edit`} doc={doc} pub={pub} onSaved={saved} onCancel={() => setEditing(null)}
+                        canPublish={canPublish} canClassify={canEdit(user, doc) && can(user, P.CLASSIFY)} />
                     ),
                   ]
                 })}

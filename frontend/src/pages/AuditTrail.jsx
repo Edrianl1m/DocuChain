@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react'
 import toast from 'react-hot-toast'
 import { getTamperedDocuments, getDocuments, getPublicAccessLog, getIntegritySummary, getIntegrityLogs, runIntegrityScan, anchorMetadata, TAMPER_REASON_LABELS } from '../services/api'
 import { PageHeader, Spinner, EmptyState } from '../components/ui/Components'
+import { P, can, currentUser } from '../constants/roles'
+import ActivityLogPanel from '../components/ActivityLogPanel'
 
 const ACTION_LABELS = {
   register: 'UPLOAD', download: 'DOWNLOAD', view: 'VIEW', verify: 'VERIFY', scan: 'SCAN',
@@ -16,22 +18,27 @@ export default function AuditTrail() {
   const [tampered, setTampered] = useState([])
   const [all, setAll] = useState([])
   const [loading, setLoading] = useState(true)
-  const [tab, setTab] = useState('all') // all | tampered | public
+  const [tab, setTab] = useState(can(currentUser(), P.AUDIT) ? 'activity' : 'all') // activity | all | tampered | checks | public
   const [accessLog, setAccessLog] = useState([])
   const [summary, setSummary] = useState({ latest: {}, lastScan: null })
   const [checks, setChecks] = useState([])
   const [checkFilter, setCheckFilter] = useState('all') // all | fail
   const [scanning, setScanning] = useState(false)
-  const isAdmin = JSON.parse(localStorage.getItem('user') || '{}').role === 'admin'
+  // Audit roles: Board Secretary, College President, Internal Auditor, Administrator
+  const user = currentUser()
+  const canAudit = can(user, P.AUDIT)
+  const canAccessLog = can(user, P.ACCESS_LOG)
+  const canScan = can(user, P.SCAN)
+  const canAnchor = can(user, P.ANCHOR)
 
   async function load() {
     try {
       const [tampRes, allRes, logRes, sumRes, checkRes] = await Promise.allSettled([
         getTamperedDocuments(),
         getDocuments(),
-        isAdmin ? getPublicAccessLog() : Promise.resolve(null),
+        canAccessLog ? getPublicAccessLog() : Promise.resolve(null),
         getIntegritySummary(),
-        isAdmin ? getIntegrityLogs({ limit: 300 }) : Promise.resolve(null),
+        canAudit ? getIntegrityLogs({ limit: 300 }) : Promise.resolve(null),
       ])
       if (tampRes.status === 'fulfilled') setTampered(tampRes.value.data.tampered || [])
       if (allRes.status === 'fulfilled') setAll(allRes.value.data.documents || [])
@@ -86,12 +93,12 @@ export default function AuditTrail() {
   return (
     <div className="animate-in">
       <PageHeader
-        title="Audit Trail"
-        sub="Full ledger history and integrity status of all documents"
-        action={isAdmin && (
+        title="Activity Log"
+        sub="Every document, who added or opened it, and whether any file was changed after it was added"
+        action={(canScan || canAnchor) && (
           <div style={{ display: 'flex', gap: '8px' }}>
-            {unanchored > 0 && <button className="btn-ghost" onClick={handleAnchor} title="Documents uploaded before metadata hashing">Anchor metadata ({unanchored})</button>}
-            <button className="btn-primary" onClick={handleScan} disabled={scanning}>{scanning ? 'Scanning…' : '◎ Run integrity scan'}</button>
+            {canAnchor && unanchored > 0 && <button className="btn-ghost" onClick={handleAnchor} title="Documents uploaded before metadata hashing">Anchor metadata ({unanchored})</button>}
+            {canScan && <button className="btn-primary" onClick={handleScan} disabled={scanning}>{scanning ? 'Scanning…' : '◎ Run integrity scan'}</button>}
           </div>
         )}
       />
@@ -121,10 +128,11 @@ export default function AuditTrail() {
       {/* Tabs */}
       <div style={{ display: 'flex', gap: '4px', marginBottom: '1.25rem', background: 'var(--bg2)', padding: '4px', borderRadius: 'var(--radius)', width: 'fit-content', border: '1px solid var(--border)' }}>
         {[
+          ...(canAudit ? [{ id: 'activity', label: 'User activity' }] : []),
           { id: 'all', label: 'All documents' },
           { id: 'tampered', label: 'Tampered' },
-          ...(isAdmin ? [{ id: 'checks', label: 'Integrity checks' }] : []),
-          ...(isAdmin ? [{ id: 'public', label: 'Public access' }] : []),
+          ...(canAudit ? [{ id: 'checks', label: 'Integrity checks' }] : []),
+          ...(canAccessLog ? [{ id: 'public', label: 'Public access' }] : []),
         ].map(t => (
           <button key={t.id} onClick={() => setTab(t.id)} style={{
             padding: '7px 16px', borderRadius: '6px', fontSize: '13px',
@@ -135,6 +143,9 @@ export default function AuditTrail() {
           }}>{t.label}</button>
         ))}
       </div>
+
+      {/* Activity log: every user action (sign-in, accounts, documents...) */}
+      {tab === 'activity' && <ActivityLogPanel />}
 
       {/* Public access log: views, downloads and verifications from the public page */}
       {tab === 'public' && (
@@ -225,7 +236,7 @@ export default function AuditTrail() {
       )}
 
       {/* Table */}
-      {tab !== 'public' && tab !== 'checks' && <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+      {tab !== 'public' && tab !== 'checks' && tab !== 'activity' && <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         {display.length === 0 ? (
           <EmptyState
             icon={tab === 'tampered' ? '✓' : '◈'}

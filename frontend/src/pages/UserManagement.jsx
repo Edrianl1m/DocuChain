@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import api from '../services/api'
+import api, { setUserEmail, sendUserCode, resetUserPassword } from '../services/api'
 import { PageHeader, Alert, Spinner, EmptyState } from '../components/ui/Components'
+import { ROLES, ROLE_KEYS, DEFAULT_ROLE, roleInfo, normalizeRole } from '../constants/roles'
 
 export default function UserManagement() {
   const [users, setUsers] = useState([])
@@ -9,9 +10,10 @@ export default function UserManagement() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [showForm, setShowForm] = useState(false)
-  const [form, setForm] = useState({ username: '', password: '', role: 'user' })
+  const [form, setForm] = useState({ username: '', email: '', role: DEFAULT_ROLE })
+  const [emailEnabled, setEmailEnabled] = useState(true)
+  const [editEmail, setEditEmail] = useState({ id: null, email: '' })
   const [submitting, setSubmitting] = useState(false)
-  const [resetPw, setResetPw] = useState({ id: null, password: '' })
 
   const currentUser = JSON.parse(localStorage.getItem('user') || '{}')
   const navigate = useNavigate()
@@ -29,6 +31,7 @@ export default function UserManagement() {
     try {
       const res = await api.get('/users')
       setUsers(res.data.users)
+      setEmailEnabled(res.data.emailEnabled !== false)
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to load users.')
     } finally {
@@ -41,9 +44,9 @@ export default function UserManagement() {
     setError('')
     setSubmitting(true)
     try {
-      await api.post('/users', form)
-      setSuccess(`User "${form.username}" created successfully.`)
-      setForm({ username: '', password: '', role: 'user' })
+      const res = await api.post('/users', form)
+      setSuccess(res.data.message)
+      setForm({ username: '', email: '', role: DEFAULT_ROLE })
       setShowForm(false)
       loadUsers()
     } catch (err) {
@@ -52,6 +55,23 @@ export default function UserManagement() {
       setSubmitting(false)
     }
   }
+
+  async function handleRoleChange(user, role) {
+    if (role === normalizeRole(user.role)) return
+    if (!window.confirm(`Change ${user.username} from ${roleInfo(user.role).label} to ${ROLES[role].label}?`)) return
+    setError('')
+    setSuccess('')
+    try {
+      const res = await api.patch(`/users/${user.id}/role`, { role })
+      setSuccess(res.data.message)
+      loadUsers()
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to change the role.')
+    }
+  }
+
+  // Only one active account may hold a unique role (College President)
+  const uniqueTaken = key => ROLES[key].unique && users.some(u => u.isActive && normalizeRole(u.role) === key)
 
   async function handleToggle(user) {
     setError('')
@@ -64,18 +84,41 @@ export default function UserManagement() {
     }
   }
 
-  async function handleResetPassword(userId) {
-    if (!resetPw.password || resetPw.password.length < 6) {
-      setError('Password must be at least 6 characters.')
-      return
-    }
+  async function handleResetPassword(user) {
+    if (!window.confirm(`Send ${user.username} a new temporary password by email? Their current password stops working and they must choose a new one at the next sign-in.`)) return
     setError('')
+    setSuccess('')
     try {
-      await api.patch(`/users/${userId}/password`, { password: resetPw.password })
-      setSuccess('Password updated successfully.')
-      setResetPw({ id: null, password: '' })
+      const res = await resetUserPassword(user.id)
+      setSuccess(res.data.message)
+      loadUsers()
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to update password.')
+      setError(err.response?.data?.error || 'Failed to reset the password.')
+    }
+  }
+
+  async function handleSaveEmail(user) {
+    setError('')
+    setSuccess('')
+    try {
+      const res = await setUserEmail(user.id, editEmail.email)
+      setSuccess(res.data.message)
+      setEditEmail({ id: null, email: '' })
+      loadUsers()
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to change the email.')
+    }
+  }
+
+  async function handleSendCode(user) {
+    setError('')
+    setSuccess('')
+    try {
+      const res = await sendUserCode(user.id)
+      setSuccess(res.data.message)
+      loadUsers()
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to send the code.')
     }
   }
 
@@ -96,8 +139,8 @@ export default function UserManagement() {
   return (
     <div className="animate-in">
       <PageHeader
-        title="User Management"
-        sub="Manage system users and access control"
+        title="User Accounts"
+        sub="Accounts and roles. Roles follow the DNSC Organizational Structure and Terms of Reference (2025)."
         action={
           <button className="btn-primary" onClick={() => { setShowForm(!showForm); setError(''); setSuccess('') }}>
             {showForm ? 'Cancel' : '+ Add User'}
@@ -107,13 +150,18 @@ export default function UserManagement() {
 
       {error && <Alert type="error">{error}</Alert>}
       {success && <Alert type="success">{success}</Alert>}
+      {!emailEnabled && (
+        <Alert type="warning">
+          Email sending is not set up on this server yet, so verification codes were not emailed. The code is shown here after you add a user or click "Send code", so you can give it to the person.
+        </Alert>
+      )}
 
       {/* Create user form */}
       {showForm && (
         <div className="card animate-in" style={{ marginBottom: '1.5rem' }}>
           <h2 style={{ fontSize: '14px', fontWeight: '500', marginBottom: '1.25rem', color: 'var(--text2)', fontFamily: 'IBM Plex Mono, monospace', textTransform: 'uppercase' }}>New User</h2>
           <form onSubmit={handleCreate}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1rem', marginBottom: '1rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem', marginBottom: '1rem' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '11px', color: 'var(--text3)', fontFamily: 'IBM Plex Mono, monospace', marginBottom: '6px' }}>USERNAME</label>
                 <input
@@ -124,23 +172,33 @@ export default function UserManagement() {
                 />
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: '11px', color: 'var(--text3)', fontFamily: 'IBM Plex Mono, monospace', marginBottom: '6px' }}>PASSWORD</label>
+                <label style={{ display: 'block', fontSize: '11px', color: 'var(--text3)', fontFamily: 'IBM Plex Mono, monospace', marginBottom: '6px' }}>EMAIL</label>
                 <input
-                  type="password"
-                  placeholder="Min 6 characters"
-                  value={form.password}
-                  onChange={e => setForm(f => ({ ...f, password: e.target.value }))}
+                  type="email"
+                  placeholder="e.g. jdoe@dnsc.edu.ph"
+                  value={form.email}
+                  onChange={e => setForm(f => ({ ...f, email: e.target.value }))}
                   required
                 />
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '11px', color: 'var(--text3)', fontFamily: 'IBM Plex Mono, monospace', marginBottom: '6px' }}>ROLE</label>
                 <select value={form.role} onChange={e => setForm(f => ({ ...f, role: e.target.value }))}>
-                  <option value="user">User</option>
-                  <option value="admin">Admin</option>
+                  {ROLE_KEYS.map(key => (
+                    <option key={key} value={key} disabled={uniqueTaken(key)}>
+                      {ROLES[key].label}{uniqueTaken(key) ? ' (already assigned)' : ''}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
+            <div style={{ fontSize: '12px', color: 'var(--text2)', background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: '6px', padding: '10px 12px', marginBottom: '1rem', lineHeight: 1.5 }}>
+              <strong>{ROLES[form.role].label}</strong> · {ROLES[form.role].office} · {ROLES[form.role].tor}
+              <div style={{ color: 'var(--text3)' }}>{ROLES[form.role].duties}</div>
+            </div>
+            <p style={{ fontSize: '12px', color: 'var(--text3)', margin: '0 0 1rem' }}>
+              DocuChain makes a secure temporary password and emails it with a 6-digit verification code. The person confirms the email, signs in, and must choose their own password before using DocuChain. The temporary password expires after 72 hours.
+            </p>
             <button type="submit" className="btn-primary" disabled={submitting}>
               {submitting ? 'Creating...' : 'Create User'}
             </button>
@@ -156,7 +214,7 @@ export default function UserManagement() {
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                {['Username', 'Role', 'Created', 'Status', 'Actions'].map(h => (
+                {['Username', 'Email', 'Role', 'Created', 'Status', 'Actions'].map(h => (
                   <th key={h} style={{ textAlign: 'left', padding: '12px 16px', fontSize: '11px', color: 'var(--text3)', fontFamily: 'IBM Plex Mono, monospace', fontWeight: '400' }}>{h}</th>
                 ))}
               </tr>
@@ -173,7 +231,7 @@ export default function UserManagement() {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                       <div style={{
                         width: '30px', height: '30px', borderRadius: '50%',
-                        background: user.role === 'admin' ? 'var(--accent2)' : 'var(--bg4)',
+                        background: normalizeRole(user.role) === 'admin' ? 'var(--accent2)' : 'var(--bg4)',
                         border: '1px solid var(--border2)',
                         display: 'flex', alignItems: 'center', justifyContent: 'center',
                         fontSize: '12px', fontWeight: '600', color: 'var(--accent)',
@@ -192,12 +250,55 @@ export default function UserManagement() {
                     </div>
                   </td>
 
+                  {/* Email + verification */}
+                  <td style={{ padding: '12px 16px', fontSize: '12px', minWidth: '200px' }}>
+                    {editEmail.id === user.id ? (
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <input
+                          type="email" placeholder="name@dnsc.edu.ph"
+                          value={editEmail.email}
+                          onChange={e => setEditEmail(x => ({ ...x, email: e.target.value }))}
+                          style={{ width: '170px', padding: '4px 8px', fontSize: '12px' }}
+                        />
+                        <button onClick={() => handleSaveEmail(user)} className="btn-primary" style={{ padding: '4px 10px', fontSize: '11px' }}>Save</button>
+                        <button onClick={() => setEditEmail({ id: null, email: '' })} className="btn-ghost" style={{ padding: '4px 10px', fontSize: '11px' }}>✕</button>
+                      </div>
+                    ) : (
+                      <>
+                        <div style={{ color: user.email ? 'var(--text)' : 'var(--text3)', wordBreak: 'break-all' }}>{user.email || 'No email'}</div>
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '3px', flexWrap: 'wrap' }}>
+                          {user.email && (user.emailVerified
+                            ? <span className="email-status" style={{ color: 'var(--green)' }}>✓ Confirmed</span>
+                            : <span className="email-status" style={{ color: 'var(--yellow)' }}>● Waiting for confirmation</span>)}
+                          {user.email && !user.emailVerified && (
+                            <button className="link-button" style={{ fontSize: '11px' }} onClick={() => handleSendCode(user)}>Send code</button>
+                          )}
+                          <button className="link-button" style={{ fontSize: '11px' }} onClick={() => setEditEmail({ id: user.id, email: user.email || '' })}>
+                            {user.email ? 'Change' : 'Add email'}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </td>
+
                   {/* Role */}
                   <td style={{ padding: '12px 16px' }}>
-                    {user.role === 'admin'
-                      ? <span className="badge badge-blue">Admin</span>
-                      : <span className="badge badge-purple">User</span>
-                    }
+                    {user.username === currentUser.username ? (
+                      <span className={`badge ${roleInfo(user.role).badge}`} title={roleInfo(user.role).office}>{roleInfo(user.role).label}</span>
+                    ) : (
+                      <select
+                        value={normalizeRole(user.role)}
+                        onChange={e => handleRoleChange(user, e.target.value)}
+                        title={`${roleInfo(user.role).office} · ${roleInfo(user.role).tor}`}
+                        style={{ padding: '4px 8px', fontSize: '12px', width: 'auto', minWidth: '190px' }}
+                      >
+                        {ROLE_KEYS.map(key => (
+                          <option key={key} value={key} disabled={key !== normalizeRole(user.role) && user.isActive && uniqueTaken(key)}>
+                            {ROLES[key].label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </td>
 
                   {/* Created */}
@@ -211,6 +312,14 @@ export default function UserManagement() {
                       ? <span className="badge badge-green">● Active</span>
                       : <span className="badge badge-red">● Inactive</span>
                     }
+                    {user.mustChangePassword && (
+                      <div style={{ fontSize: '11px', color: 'var(--yellow)', marginTop: '4px' }} title={user.tempPasswordExpires ? `Temporary password expires ${new Date(user.tempPasswordExpires).toLocaleString()}` : ''}>
+                        Temporary password{user.tempPasswordExpires && new Date(user.tempPasswordExpires) < new Date() ? ' (expired)' : ''}
+                      </div>
+                    )}
+                    <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '4px' }}>
+                      {user.lastLoginAt ? `Last sign-in ${new Date(user.lastLoginAt).toLocaleDateString()}` : 'Never signed in'}
+                    </div>
                   </td>
 
                   {/* Actions */}
@@ -233,34 +342,14 @@ export default function UserManagement() {
                         </button>
                       )}
 
-                      {/* Reset password */}
-                      {resetPw.id === user.id ? (
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                          <input
-                            type="password"
-                            placeholder="New password"
-                            value={resetPw.password}
-                            onChange={e => setResetPw(r => ({ ...r, password: e.target.value }))}
-                            style={{ width: '130px', padding: '4px 8px', fontSize: '12px' }}
-                          />
-                          <button
-                            onClick={() => handleResetPassword(user.id)}
-                            className="btn-primary"
-                            style={{ padding: '4px 10px', fontSize: '11px' }}
-                          >Save</button>
-                          <button
-                            onClick={() => setResetPw({ id: null, password: '' })}
-                            className="btn-ghost"
-                            style={{ padding: '4px 10px', fontSize: '11px' }}
-                          >✕</button>
-                        </div>
-                      ) : (
+                      {/* Reset password: new temporary password by email */}
+                      {user.username !== currentUser.username && (
                         <button
-                          onClick={() => setResetPw({ id: user.id, password: '' })}
+                          onClick={() => handleResetPassword(user)}
                           className="btn-ghost"
                           style={{ padding: '4px 10px', fontSize: '11px' }}
                         >
-                          Reset PW
+                          Reset password
                         </button>
                       )}
 
@@ -282,6 +371,33 @@ export default function UserManagement() {
             </tbody>
           </table>
         )}
+      </div>
+
+      {/* What each role may do */}
+      <div className="card" style={{ marginTop: '1.5rem' }}>
+        <h2 style={{ fontSize: '14px', fontWeight: '500', marginBottom: '1rem', color: 'var(--text2)', fontFamily: 'IBM Plex Mono, monospace', textTransform: 'uppercase' }}>Roles (based on the ToR)</h2>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+          <thead>
+            <tr style={{ borderBottom: '1px solid var(--border)' }}>
+              {['Role', 'Office', 'ToR basis', 'Access', 'Accounts'].map(h => (
+                <th key={h} style={{ textAlign: 'left', padding: '8px 10px', fontSize: '11px', color: 'var(--text3)', fontFamily: 'IBM Plex Mono, monospace', fontWeight: '400' }}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {ROLE_KEYS.map(key => (
+              <tr key={key} style={{ borderBottom: '1px solid var(--border)', verticalAlign: 'top' }}>
+                <td style={{ padding: '8px 10px' }}><span className={`badge ${ROLES[key].badge}`}>{ROLES[key].label}</span></td>
+                <td style={{ padding: '8px 10px', color: 'var(--text2)' }}>{ROLES[key].office}</td>
+                <td style={{ padding: '8px 10px', color: 'var(--text3)', fontFamily: 'IBM Plex Mono, monospace', fontSize: '11px' }}>{ROLES[key].tor}</td>
+                <td style={{ padding: '8px 10px', color: 'var(--text2)', lineHeight: 1.5 }}>{ROLES[key].duties}</td>
+                <td style={{ padding: '8px 10px', color: 'var(--text3)' }}>
+                  {users.filter(u => normalizeRole(u.role) === key).length}{ROLES[key].unique ? ' / 1' : ''}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </div>
   )

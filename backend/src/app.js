@@ -21,6 +21,8 @@ const publicRoutes = require('./routes/public');
 const integrityRoutes = require('./routes/integrity');
 const analyticsRoutes = require('./routes/analytics');
 const recordsRoutes = require('./routes/records');
+const notificationRoutes = require('./routes/notifications');
+const activityRoutes = require('./routes/activity');
 const { ensureFilingColumns } = require('./services/publicationService');
 const { startScheduler } = require('./services/integrityService');
 
@@ -55,6 +57,10 @@ if (!isProduction && process.env.ENABLE_STATIC_FILES === 'true') {
 
 // ── Routes ────────────────────────────────────────────────────────
 app.use('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: 'Too many login attempts. Try again in 15 minutes.' }));
+app.use('/api/auth/verify-email', rateLimit({ windowMs: 15 * 60 * 1000, max: 30, message: 'Too many tries. Try again in 15 minutes.' }));
+app.use('/api/auth/forgot-password', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, message: 'Too many reset requests. Try again in 15 minutes.' }));
+app.use('/api/auth/reset-password', rateLimit({ windowMs: 15 * 60 * 1000, max: 20 }));
+app.use('/api/auth/resend-verification', rateLimit({ windowMs: 15 * 60 * 1000, max: 6, message: 'Too many codes requested. Try again in 15 minutes.' }));
 app.use('/api/public/verify', rateLimit({ windowMs: 60 * 1000, max: 10 }));
 app.use('/api/auth', authRoutes);
 app.use('/api/documents', documentRoutes);
@@ -67,6 +73,8 @@ app.use('/api/public', publicRoutes); // no login: public resolutions page
 app.use('/api/integrity', integrityRoutes);
 app.use('/api/analytics', analyticsRoutes); // audit-trail analytics (read only)
 app.use('/api/records', recordsRoutes); // repository: documents filed by year and quarter
+app.use('/api/notifications', notificationRoutes); // in-app notifications (bell / Notifications page)
+app.use('/api/activity', activityRoutes); // activity log / audit trail of user actions
 
 // ── Health check ─────────────────────────────────────────────────
 app.get('/api/health', (req, res) => {
@@ -114,6 +122,12 @@ await User.seedDefaults();
       console.log('');
       // Re-hash every stored file and its metadata against the ledger on a schedule
       startScheduler();
+      // Cron jobs: daily report, reminders, notification cleanup
+      require('./services/scheduledJobs').startJobs();
+      const email = require('./services/emailService');
+      console.log(email.isConfigured()
+        ? `[Email] SMTP ready (${process.env.SMTP_HOST}); verification codes and alerts will be emailed`
+        : '[Email] SMTP not set up: verification codes are shown to the administrator and written to this log');
     });
   } catch (err) {
     console.error('[Startup Error]', err);

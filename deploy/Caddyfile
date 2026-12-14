@@ -5,7 +5,9 @@
 }
 
 {$DOMAIN} {
-	encode zstd gzip
+	# Live notifications (Server-Sent Events) must not be compressed/buffered
+	@compressible not path /api/notifications/stream
+	encode @compressible zstd gzip
 
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -21,7 +23,10 @@
 		request_body {
 			max_size {$MAX_UPLOAD_MB}MB
 		}
-		reverse_proxy backend:3000
+		reverse_proxy backend:3000 {
+			# Send live notification events to the browser immediately
+			flush_interval -1
+		}
 	}
 
 	# React app (client-side routes fall back to index.html)

@@ -176,7 +176,6 @@ export default function Analytics() {
   const [botError, setBotError] = useState('')
   // Filters for the "All documents with activity" table (client side)
   const [docFilter, setDocFilter] = useState({ q: '', department: '', docType: '', activity: '', from: '', to: '' })
-  const user = JSON.parse(localStorage.getItem('user') || '{}')
 
   useEffect(() => {
     setLoading(true)
@@ -222,8 +221,8 @@ export default function Analytics() {
   return (
     <div className="animate-in">
       <PageHeader
-        title="Audit Analytics"
-        sub={user.role === 'admin' ? 'Document downloads, views and verifications from the audit trail' : 'Activity on the documents you uploaded'}
+        title="Reports"
+        sub="How documents are used: opened, downloaded and checked, from the activity log"
         action={
           <div style={{ display: 'flex', gap: '6px' }}>
             {RANGES.map(r => (

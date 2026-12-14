@@ -4,6 +4,8 @@ const express = require('express');
 const router = express.Router();
 const { authenticate } = require('../middleware/auth');
 const explorer = require('../services/explorerService');
+const roles = require('../config/roles');
+const access = require('../services/accessService');
 
 // When the Fabric network is down, answer with a clear message instead of a crash
 function fabricUnavailable(res, err) {
@@ -16,15 +18,20 @@ function fabricUnavailable(res, err) {
   });
 }
 
-// Regular users only see filenames of their own documents
-function redact(block, user) {
-  if (user.role === 'admin') return block;
+// Roles that cannot see confidential documents get their file names hidden
+// (hashes and transaction data stay visible)
+function redact(block, user, hidden) {
+  if (!hidden || hidden.size === 0) return block;
   return {
     ...block,
     transactions: block.transactions.map(tx =>
-      tx.user === user.username ? tx : { ...tx, filename: null }
+      tx.docId && hidden.has(tx.docId) && tx.user !== user.username ? { ...tx, filename: null } : tx
     ),
   };
+}
+
+async function hiddenFor(user) {
+  return roles.can(user, roles.P.VIEW_CONFIDENTIAL) ? null : access.confidentialIds();
 }
 
 // ─── GET /api/explorer/blocks?page=1&limit=20 ────────────────────
@@ -33,7 +40,8 @@ router.get('/blocks', authenticate, async (req, res) => {
   const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 20));
   try {
     const result = await explorer.listBlocks({ page, limit });
-    res.json({ available: true, ...result, blocks: result.blocks.map(b => redact(b, req.user)) });
+    const hidden = await hiddenFor(req.user);
+    res.json({ available: true, ...result, blocks: result.blocks.map(b => redact(b, req.user, hidden)) });
   } catch (err) {
     fabricUnavailable(res, err);
   }
@@ -51,7 +59,7 @@ router.get('/blocks/:number', authenticate, async (req, res) => {
       return res.status(404).json({ available: true, error: `Block #${number} does not exist yet. Chain height is ${info.height}.` });
     }
     const result = await explorer.getBlock(number);
-    res.json({ available: true, ...result, block: redact(result.block, req.user) });
+    res.json({ available: true, ...result, block: redact(result.block, req.user, await hiddenFor(req.user)) });
   } catch (err) {
     fabricUnavailable(res, err);
   }

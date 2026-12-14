@@ -24,7 +24,7 @@ async function initSearch() {
       'uploader',
       'tags',
     ],
-    filterableAttributes: ['department', 'docType', 'status', 'uploader'],
+    filterableAttributes: ['docId', 'department', 'docType', 'status', 'uploader'],
     sortableAttributes: ['registeredAt', 'filename'],
     displayedAttributes: [
       'docId', 'filename', 'department', 'docType',
@@ -61,13 +61,15 @@ async function indexDocument({ docId, filename, content, department, docType, up
  */
 async function searchDocuments(query, options = {}) {
   const index = client.index(INDEX_NAME);
-  const { department, docType, tag, uploader, limit = 20, offset = 0 } = options;
+  const { department, docType, tag, uploader, excludeDocIds = [], limit = 20, offset = 0 } = options;
 
   const filters = [];
   if (department) filters.push(`department = "${department}"`);
   if (docType) filters.push(`docType = "${docType}"`);
   if (tag) filters.push(`tags = "${tag}"`);
   if (uploader) filters.push(`uploader = "${String(uploader).replace(/"/g, '')}"`);
+  // Confidential documents the user's role may not see
+  if (excludeDocIds.length) filters.push(`docId NOT IN [${excludeDocIds.map(id => `"${String(id).replace(/"/g, '')}"`).join(', ')}]`);
 
   return index.search(query || '', {
     limit,

@@ -7,6 +7,7 @@ import {
   filingLabel, TAMPER_REASON_LABELS,
 } from '../services/api'
 import { PageHeader, Spinner, Alert } from '../components/ui/Components'
+import { P, can, canEdit as roleCanEdit, currentUser } from '../constants/roles'
 import { isResolution } from '../constants/tor'
 
 const ACCESS_BADGE = {
@@ -31,8 +32,8 @@ export default function Repository() {
   const [busy, setBusy] = useState(null)
   const [refiling, setRefiling] = useState(null)
 
-  const user = JSON.parse(localStorage.getItem('user') || '{}')
-  const isAdmin = user.role === 'admin'
+  const user = currentUser()
+  const canOverride = can(user, P.OVERRIDE)
 
   const year = params.get('year') ? Number(params.get('year')) : null
   const quarter = params.get('quarter') ? Number(params.get('quarter')) : null
@@ -128,9 +129,9 @@ export default function Repository() {
       } catch (err) {
         const body = await readBlobError(err)
         if (err.response?.status === 409 && body.tampered) {
-          if (!(isAdmin && body.canOverride && window.confirm(`${body.error}\n\nThis file is blocked. Open it anyway for investigation? (This is logged.)`))) {
+          if (!(canOverride && body.canOverride && window.confirm(`${body.error}\n\nThis file is blocked. Open it anyway for investigation? (This is logged.)`))) {
             tab?.close()
-            toast.error(isAdmin ? 'Tampered — file blocked.' : 'Tampered — this file is blocked. An administrator has been notified.', { duration: 6000 })
+            toast.error(canOverride ? 'Tampered — file blocked.' : 'Tampered — this file is blocked. An administrator has been notified.', { duration: 6000 })
             load()
             return
           }
@@ -184,7 +185,7 @@ export default function Repository() {
   return (
     <div className="animate-in">
       <PageHeader
-        title="Records Repository"
+        title="Records"
         sub="Board documents filed by year and quarter, so a requested document can be found in a few clicks"
         action={<Link to={uploadLink}><button className="btn-primary">↑ {year && quarter ? `Upload to ${year} · Quarter ${quarter}` : 'Upload Document'}</button></Link>}
       />
@@ -268,7 +269,7 @@ export default function Repository() {
             {year && <><span>›</span><button onClick={() => setFilter({ quarter: '' })}>{year}</button></>}
             {quarter && <><span>›</span><b>Quarter {quarter}</b></>}
             <span className="repo-crumbs-count">{shown.length} document{shown.length === 1 ? '' : 's'}</span>
-            {year && quarter && <Link to={uploadLink} className="repo-upload-here">↑ Upload to this quarter</Link>}
+            {year && quarter && can(user, P.UPLOAD) && <Link to={uploadLink} className="repo-upload-here">↑ Upload to this quarter</Link>}
           </div>
 
           {/* Year selected: the four quarters at a glance */}
@@ -341,7 +342,7 @@ export default function Repository() {
                             <div className="repo-actions">
                               <button className="repo-btn" disabled={busy === r.docId} onClick={() => open_(r, true)} title="Open in a new tab (integrity-checked first)">View</button>
                               <button className="repo-btn is-accent" disabled={busy === r.docId} onClick={() => open_(r, false)}>{busy === r.docId ? '...' : '↓ Download'}</button>
-                              {(isAdmin || r.uploader === user.username) && (
+                              {(r.canEdit ?? roleCanEdit(user, r)) && (
                                 <button className="repo-btn" onClick={() => setRefiling({ docId: r.docId, year: r.recordYear, quarter: r.recordQuarter })} title="File under another year or quarter">Re-file</button>
                               )}
                             </div>

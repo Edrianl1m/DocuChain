@@ -218,7 +218,10 @@ async function hideDocument(docId) {
 }
 
 async function listForStaff(user) {
-  const where = user.role === 'admin' ? {} : { uploader: user.username };
+  // Board Secretary / PIO / Administrator: every record; uploaders: their own
+  const roles = require('../config/roles');
+  const all = roles.can(user, roles.P.EDIT_ALL) || roles.can(user, roles.P.PUBLISH);
+  const where = all ? {} : { uploader: user.username };
   return DocumentPublication.findAll({ where, order: [['updatedAt', 'DESC']] });
 }
 

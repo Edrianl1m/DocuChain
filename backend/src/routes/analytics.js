@@ -8,13 +8,14 @@
  * who did it. Nothing here writes to the database or the ledger.
  *
  * GET /api/analytics/summary?days=30
- *   Admin only (403 for other roles)
+ *   System Administrator, Board Secretary and Internal Auditor (403 for other roles)
  */
 
 const express = require('express');
 const router = express.Router();
 const { QueryTypes } = require('sequelize');
-const { authenticate, requireAdmin } = require('../middleware/auth');
+const { authenticate, requirePermission } = require('../middleware/auth');
+const { P } = require('../config/roles');
 const { sequelize } = require('../config/database');
 const blockchain = require('../services/blockchainService');
 
@@ -44,10 +45,9 @@ function emptyCounts() {
   return { downloads: 0, views: 0, verifications: 0, uploads: 0, scans: 0 };
 }
 
-router.get('/summary', authenticate, requireAdmin, async (req, res) => {
+router.get('/summary', authenticate, requirePermission(P.ANALYTICS), async (req, res) => {
   try {
     const days = Math.min(365, Math.max(1, parseInt(req.query.days) || 30));
-    const isAdmin = req.user.role === 'admin';
 
     // Ledger records give each document its department and type. If the
     // blockchain is offline the analytics still work, with "Unknown" department.
@@ -61,14 +61,9 @@ router.get('/summary', authenticate, requireAdmin, async (req, res) => {
     const docInfo = {};
     for (const d of ledgerDocs) docInfo[d.docId] = d;
 
-    let docFilter = '';
+    const docFilter = '';
     const replacements = { days, actions: TRACKED, tz: TZ };
-    if (!isAdmin) {
-      const own = ledgerDocs.filter(d => d.uploader === req.user.username).map(d => d.docId);
-      if (own.length === 0) own.push('__none__');
-      docFilter = 'AND "docId" IN (:own)';
-      replacements.own = own;
-    }
+    // Every role allowed here (Administrator, Board Secretary, Internal Auditor) sees all activity
 
     const rows = await sequelize.query(
       `SELECT "docId", "filename", "action", "result", "blocked", "actor",
@@ -153,7 +148,7 @@ router.get('/summary', authenticate, requireAdmin, async (req, res) => {
     const access = d => d.downloads + d.views;
 
     // Documents on the ledger nobody opened in this period
-    const visibleDocs = isAdmin ? ledgerDocs : ledgerDocs.filter(d => d.uploader === req.user.username);
+    const visibleDocs = ledgerDocs;
     const neverAccessed = visibleDocs.filter(d => !byDoc[d.docId] || access(byDoc[d.docId]) === 0).length;
 
     res.json({
@@ -217,7 +212,7 @@ function summarise(who, events, rule) {
   };
 }
 
-router.get('/bot-activity', authenticate, requireAdmin, async (req, res) => {
+router.get('/bot-activity', authenticate, requirePermission(P.ANALYTICS), async (req, res) => {
   try {
     const days = Math.min(365, Math.max(1, parseInt(req.query.days) || 30));
     const rows = await sequelize.query(

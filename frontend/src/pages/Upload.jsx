@@ -5,6 +5,7 @@ import { PageHeader, Alert, HashRow } from '../components/ui/Components'
 import { PublicSwitch } from './Publishing'
 
 import { DOC_TYPE_GROUPS, OFFICE_GROUPS, GroupedOptions, isResolution } from '../constants/tor'
+import { P, can, currentUser, roleInfo, uploadableGroups } from '../constants/roles'
 
 const ALL_TYPES = DOC_TYPE_GROUPS.flatMap(g => g.items)
 const ALL_OFFICES = OFFICE_GROUPS.flatMap(g => g.items)
@@ -28,10 +29,17 @@ export default function Upload() {
   const presetYear = Number(params.get('year'))
   const presetQuarter = Number(params.get('quarter'))
   const preset = presetYear >= 1900 && presetYear <= 2100 && [1, 2, 3, 4].includes(presetQuarter) ? { year: presetYear, quarter: presetQuarter } : null
-  const presetType = ALL_TYPES.includes(params.get('type')) ? params.get('type') : null
+  // Document types this role may register (College Secretary: SAU types only, ToR 1.3.3.1)
+  const user = currentUser()
+  const role = roleInfo(user.role)
+  const typeGroups = uploadableGroups(user, DOC_TYPE_GROUPS)
+  const roleTypes = typeGroups.flatMap(g => g.items)
+  const canPublish = can(user, P.PUBLISH)
+  const canClassify = can(user, P.CLASSIFY)
+  const presetType = ALL_TYPES.includes(params.get('type')) && roleTypes.includes(params.get('type')) ? params.get('type') : null
   const presetOffice = ALL_OFFICES.includes(params.get('dept')) ? params.get('dept') : null
   const fromRepository = params.get('from') === 'repository'
-  const [form, setForm] = useState({ department: presetOffice || 'Office of the Board Secretary', docType: presetType || 'Board Resolution', tags: '' })
+  const [form, setForm] = useState({ department: presetOffice || 'Office of the Board Secretary', docType: presetType || (roleTypes.includes('Board Resolution') ? 'Board Resolution' : roleTypes[0]), tags: '' })
   const [pub, setPub] = useState({ isPublic: false, isConfidential: false, title: '', resolutionNumber: '', resolutionDate: '', summary: '' })
   const [filingChosen, setFilingChosen] = useState(null) // { year, quarter } once staff change it by hand
   // Order: picked by hand > date approved > Repository folder > today
@@ -83,7 +91,7 @@ export default function Upload() {
 
   if (result) return (
     <div className="animate-in">
-      <PageHeader title="Upload Complete" sub="Document registered on the blockchain ledger" />
+      <PageHeader title="Document saved" sub="It now has a permanent record, so any later change to the file can be detected" />
       <div className="card" style={{ marginBottom: '1rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1.5rem' }}>
           <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'var(--green-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '20px' }}>✓</div>
@@ -132,7 +140,10 @@ export default function Upload() {
 
   return (
     <div className="animate-in">
-      <PageHeader title="Upload Document" sub="Files are hashed and registered on the blockchain ledger" />
+      <PageHeader title="Add a Document" sub="Choose the file, say what it is, and save. DocuChain keeps a permanent record of it." />
+      {role.docTypes !== null && (
+        <Alert type="info">As {role.label} ({role.tor}) you can register: {roleTypes.join(', ')}.</Alert>
+      )}
 
       {error && <Alert type="error">{error}</Alert>}
 
@@ -161,7 +172,7 @@ export default function Upload() {
         ) : (
           <div>
             <div style={{ fontSize: '32px', marginBottom: '0.75rem', opacity: 0.5 }}>↑</div>
-            <div style={{ fontWeight: '500', color: 'var(--text)', marginBottom: '4px' }}>Drop file here or click to browse</div>
+            <div style={{ fontWeight: '500', color: 'var(--text)', marginBottom: '4px' }}>Drag the file here, or click to choose it from your computer</div>
             <div style={{ fontSize: '12px', color: 'var(--text3)' }}>PDF, DOCX, XLSX, PPTX, TXT, CSV, images — max 50MB</div>
           </div>
         )}
@@ -175,7 +186,7 @@ export default function Upload() {
           <div>
             <label style={labelStyle}>DOCUMENT TYPE</label>
             <select value={form.docType} onChange={e => setForm(f => ({ ...f, docType: e.target.value }))}>
-              <GroupedOptions groups={DOC_TYPE_GROUPS} />
+              <GroupedOptions groups={typeGroups} />
             </select>
           </div>
           <div>
@@ -228,14 +239,16 @@ export default function Upload() {
       {/* Public page */}
       <div className="card" style={{ marginBottom: '1.5rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
-          <h2 style={{ fontSize: '14px', fontWeight: '500', color: 'var(--text2)', fontFamily: 'IBM Plex Mono, monospace', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Public Page</h2>
+          <h2 style={{ fontSize: '14px', fontWeight: '500', color: 'var(--text2)', fontFamily: 'IBM Plex Mono, monospace', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Public website and confidentiality</h2>
           <div style={{ display: 'flex', gap: '1.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-            <PublicSwitch checked={pub.isPublic && !pub.isConfidential} disabled={pub.isConfidential} onChange={v => setPub(p => ({ ...p, isPublic: v }))} />
-            <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '13px', cursor: 'pointer' }}>
-              <input type="checkbox" style={{ width: 'auto' }} checked={pub.isConfidential}
-                onChange={e => setPub(p => ({ ...p, isConfidential: e.target.checked, isPublic: e.target.checked ? false : p.isPublic }))} />
-              Confidential
-            </label>
+            {canPublish && <PublicSwitch checked={pub.isPublic && !pub.isConfidential} disabled={pub.isConfidential} onChange={v => setPub(p => ({ ...p, isPublic: v }))} />}
+            {canClassify && (
+              <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '13px', cursor: 'pointer' }}>
+                <input type="checkbox" style={{ width: 'auto' }} checked={pub.isConfidential}
+                  onChange={e => setPub(p => ({ ...p, isConfidential: e.target.checked, isPublic: e.target.checked ? false : p.isPublic }))} />
+                Confidential
+              </label>
+            )}
           </div>
         </div>
         {pub.isPublic && !pub.isConfidential && (
@@ -252,13 +265,14 @@ export default function Upload() {
         )}
         <div style={{ fontSize: '12px', color: 'var(--text3)', marginTop: '0.75rem' }}>
           Off by default. Confidential documents can never be published, downloaded or verified from the public page.
+          {!canPublish && ` As ${role.label} you cannot publish; the Board Secretary or the Public Information Officer does that from the Public Page.`}
         </div>
       </div>
 
       {/* Hashing info */}
       <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--radius)', padding: '1rem 1.25rem', marginBottom: '1.5rem', fontSize: '12px', color: 'var(--text2)' }}>
-        <span style={{ color: 'var(--accent)', fontWeight: '500' }}>ℹ Hashing: </span>
-        DocuChain computes MD5, SHA-1, and SHA-256 on upload. The SHA-256 hash is stored on the Hyperledger Fabric ledger as the integrity proof.
+        <span style={{ color: 'var(--accent)', fontWeight: '500' }}>ℹ What happens when you save: </span>
+        DocuChain makes a digital fingerprint of the file (MD5, SHA-1 and SHA-256 hashes) and stores it permanently on the blockchain. If anyone later changes even one letter of the file, the fingerprint will no longer match and DocuChain will warn you.
       </div>
 
       <button
@@ -267,7 +281,7 @@ export default function Upload() {
         disabled={!file || loading}
         style={{ padding: '11px 28px', opacity: (!file || loading) ? 0.5 : 1 }}
       >
-        {loading ? 'Uploading & registering on ledger...' : '↑ Upload & Register'}
+        {loading ? 'Saving… please wait' : '↑ Save document'}
       </button>
     </div>
   )

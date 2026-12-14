@@ -88,7 +88,7 @@ export default function Verify() {
 
   return (
     <div className="animate-in">
-      <PageHeader title="Verify Document" sub="Upload a document to check it against the blockchain. No document ID needed." />
+      <PageHeader title="Check a Document" sub="Choose a copy of a document. DocuChain tells you whether it is the genuine original or was changed." />
 
       {error && <Alert type="error">{error}</Alert>}
 

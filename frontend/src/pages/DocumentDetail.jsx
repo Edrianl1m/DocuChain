@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { filingLabel, getDocumentVersions, uploadDocumentVersion, downloadDocumentVersion, readBlobError, triggerDownload, TAMPER_REASON_LABELS } from '../services/api'
 import { PageHeader, Spinner, Alert, HashRow } from '../components/ui/Components'
+import { P, can, canEdit as roleCanEdit, currentUser } from '../constants/roles'
 
 const mono = { fontFamily: 'IBM Plex Mono, monospace' }
 const label = { fontSize: '11px', color: 'var(--text3)', ...mono, textTransform: 'uppercase', marginBottom: '4px' }
@@ -22,8 +23,8 @@ export default function DocumentDetail() {
   const [uploading, setUploading] = useState(false)
   const [busy, setBusy] = useState(null)
   const inputRef = useRef()
-  const user = JSON.parse(localStorage.getItem('user') || '{}')
-  const isAdmin = user.role === 'admin'
+  const user = currentUser()
+  const canOverride = can(user, P.OVERRIDE)
 
   function load() {
     return getDocumentVersions(id)
@@ -59,7 +60,7 @@ export default function DocumentDetail() {
         res = await downloadDocumentVersion(id, v.version, { inline })
       } catch (err) {
         const body = await readBlobError(err)
-        if (err.response?.status === 409 && body.tampered && isAdmin && body.canOverride &&
+        if (err.response?.status === 409 && body.tampered && canOverride && body.canOverride &&
             window.confirm(`${body.error}\n\nOpen it anyway for investigation? (This is logged.)`)) {
           res = await downloadDocumentVersion(id, v.version, { inline, override: true })
         } else {
@@ -87,7 +88,8 @@ export default function DocumentDetail() {
 
   const doc = data.document
   const versions = [...data.versions].reverse()
-  const canEdit = (isAdmin || doc.uploader === user.username) && doc.status === 'active'
+  // New version: the uploader, the Board Secretary or the Administrator
+  const canEdit = roleCanEdit(user, doc) && doc.status === 'active'
 
   return (
     <div className="animate-in">

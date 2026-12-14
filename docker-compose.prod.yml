@@ -76,6 +76,23 @@ services:
       FABRIC_ADMIN_KEY_PATH: peerOrganizations/org1.docuchain.local/users/Admin@org1.docuchain.local/msp/keystore
       FABRIC_PEER_TLS_CERT: peerOrganizations/org1.docuchain.local/peers/peer0.org1.docuchain.local/tls/ca.crt
       FRONTEND_URL: https://${DOMAIN:?set DOMAIN in .env}
+      # Email (verification codes, temporary passwords, password resets, alerts).
+      # Gmail: SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_USER=<gmail>, SMTP_PASS=<16-letter app password>
+      APP_URL: https://${DOMAIN}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION:-true}
+      TEMP_PASSWORD_HOURS: ${TEMP_PASSWORD_HOURS:-72}
+      RESET_LINK_MINUTES: ${RESET_LINK_MINUTES:-30}
+      # Cron jobs (Philippine time); "off" turns one off
+      CRON_TIMEZONE: Asia/Manila
+      DAILY_REPORT_CRON: ${DAILY_REPORT_CRON:-0 7 * * *}
+      REMINDER_CRON: ${REMINDER_CRON:-0 * * * *}
     volumes:
       - uploads_data:/app/uploads              # stored document files
       - filemap_data:/app/backend/uploads      # file-map.json (docId -> file)

@@ -91,15 +91,18 @@ export default function Explorer() {
   return (
     <div className="animate-in">
       <PageHeader
-        title="Blockchain Explorer"
+        title="Blockchain Records"
         sub={`Blocks and transactions on the Hyperledger Fabric channel${data?.channel ? ` "${data.channel}"` : ''}`}
         action={
           <button className="btn-primary" onClick={handleValidate} disabled={validating || !!offline} style={{ opacity: offline ? 0.5 : 1 }}>
-            {validating ? 'Validating chain...' : '✓ Validate Chain'}
+            {validating ? 'Checking...' : '✓ Check the chain'}
           </button>
         }
       />
 
+      <Alert type="info">
+        Each time a document is added, changed or checked, DocuChain writes a permanent entry called a block. Blocks are chained together, so an old entry cannot be edited without breaking the chain. "Check the chain" confirms nothing was altered.
+      </Alert>
       {error && <Alert type="error">{error}</Alert>}
 
       {validation && (

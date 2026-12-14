@@ -73,6 +73,23 @@ async function notifyAdmins(check) {
   const text = `⚠ DocuChain integrity alert: "${check.filename || check.docId}" failed verification during ${check.action}. ${describeReasons(check.reasons)} (document ID ${check.docId})`;
   console.warn('[Integrity Alert]', text);
 
+  // In-app notification (and email) for the people who review integrity
+  // (Activity Log roles: Administrator, College President, Board Secretary,
+  // Internal Auditor) and the person who uploaded the document
+  let uploader = null;
+  try { uploader = (await withTimeout(blockchain.getDocument(check.docId), 5000)).uploader; } catch { /* ledger busy */ }
+  require('./notificationService').notify({
+    type: 'tamper_alert',
+    level: 'danger',
+    title: `Integrity alert: ${check.filename || 'a document'} was changed`,
+    message: `The stored copy failed its integrity check (${check.action === 'scan' ? 'automatic check' : check.action}). ${describeReasons(check.reasons)} Opening the file is blocked until it is restored.`,
+    link: `/documents/${check.docId}`,
+    docId: check.docId,
+    permissions: [require('../config/roles').P.AUDIT],
+    usernames: uploader ? [uploader] : [],
+    sendEmail: true,
+  }).catch(() => {});
+
   const url = process.env.ADMIN_ALERT_WEBHOOK_URL;
   if (!url) return;
   try {
@@ -250,6 +267,11 @@ async function runScan({ trigger = 'scheduled', startedBy = 'system' } = {}) {
       else counts.errors++;
     }
     await scan.update({ ...counts, status: 'done', finishedAt: new Date() });
+    const summaryText = `${counts.total} checked, ${counts.passed} passed, ${counts.failed} failed${counts.unverified ? `, ${counts.unverified} unverified` : ''}${counts.errors ? `, ${counts.errors} errors` : ''}`;
+    require('./activityService').log({ username: startedBy, action: 'integrity_scan', module: 'integrity', description: `${trigger === 'manual' ? 'Ran' : 'Scheduled'} integrity check of all files: ${summaryText}.`, status: counts.failed ? 'warning' : 'success', targetId: String(scan.id) });
+    if (trigger === 'manual') {
+      require('./notificationService').notify({ type: 'tamper_alert', level: counts.failed ? 'danger' : 'success', title: counts.failed ? `Integrity check found ${counts.failed} changed file(s)` : 'Integrity check finished: all files intact', message: `The check you started finished: ${summaryText}.`, link: '/audit', usernames: [startedBy], notifyActor: true }).catch(() => {});
+    }
     console.log(`[Integrity Scan] ${trigger}: ${counts.total} checked, ${counts.passed} passed, ${counts.failed} failed, ${counts.unverified} unverified, ${counts.errors} errors`);
   } catch (err) {
     console.error('[Integrity Scan] Failed:', err.message);

@@ -2,7 +2,11 @@
 
 const express = require('express');
 const router = express.Router();
-const { authenticate } = require('../middleware/auth');
+const { authenticate, requirePermission } = require('../middleware/auth');
+const roles = require('../config/roles');
+
+const { P } = roles;
+const access = require('../services/accessService');
 const fs = require('fs');
 const path = require('path');
 const blockchain = require('../services/blockchainService');
@@ -35,8 +39,8 @@ router.get('/', authenticate, async (req, res) => {
       department,
       docType,
       tag,
-      // Regular users only find their own documents (same rule as the dashboard)
-      uploader: req.user.role === 'admin' ? undefined : req.user.username,
+      // Confidential documents are left out for roles that cannot see them
+      excludeDocIds: roles.can(req.user, P.VIEW_CONFIDENTIAL) ? [] : [...await access.confidentialIds()],
       limit: parseInt(limit) || 20,
       offset: parseInt(offset) || 0,
     });
@@ -51,7 +55,8 @@ router.get('/', authenticate, async (req, res) => {
   }
 });
 
-router.post('/reindex', authenticate, async (req, res) => {
+// System Administrator only (rebuilds the whole index)
+router.post('/reindex', authenticate, requirePermission(P.REINDEX), async (req, res) => {
   try {
     const documents = await blockchain.getAllDocuments();
     let count = 0;

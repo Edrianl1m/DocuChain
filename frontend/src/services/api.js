@@ -12,15 +12,26 @@ api.interceptors.response.use(
   res => res,
   err => {
     // A wrong password on the login form also returns 401: let the form show the error instead of reloading
-    const isLoginCall = err.config?.url === '/auth/login'
+    const isLoginCall = String(err.config?.url || '').startsWith('/auth/')
+    // Temporary password: everything else waits until a new password is chosen
+    if (err.response?.status === 403 && err.response?.data?.code === 'PASSWORD_CHANGE_REQUIRED' && window.location.pathname !== '/change-password') {
+      window.location.href = '/change-password'
+    }
     if (err.response?.status === 401 && !isLoginCall) {
       localStorage.removeItem('token')
       localStorage.removeItem('user')
       window.location.href = '/login'
     }
+    // No answer from the server (offline, restarting): a message anyone can understand
+    if (!err.response && !axios.isCancel(err)) {
+      err.response = { status: 0, data: { error: 'DocuChain could not be reached. Check your internet connection and try again. If it keeps happening, contact the administrator.' } }
+    }
     return Promise.reject(err)
   }
 )
+
+// The signed-in account with its current role (an administrator may have changed it)
+export const getMe = () => api.get('/users/me')
 
 export const login = (username, password) => api.post('/auth/login', { username, password })
 export const getDocuments = () => api.get('/documents')
@@ -114,3 +125,43 @@ export const quarterOfDate = value => {
 }
 export const filingLabel = (year, quarter) =>
   year && quarter ? `${year} · Quarter ${quarter}` : '—'
+
+// ─── Email verification ─────────────────────────────────────────
+// Sign-in stops with 403 { code: 'EMAIL_NOT_VERIFIED', pendingToken } until the email is confirmed
+export const verifyEmailCode = (pendingToken, code) => api.post('/auth/verify-email', { pendingToken, code })
+export const resendVerification = pendingToken => api.post('/auth/resend-verification', { pendingToken })
+export const verifyEmailLink = token => api.post('/auth/verify-email/link', { token })
+// Your own email (signed in)
+export const changeMyEmail = (email, currentPassword) => api.patch('/users/me/email', { email, currentPassword })
+export const sendMyEmailCode = () => api.post('/users/me/email/send-code')
+export const confirmMyEmail = code => api.post('/users/me/email/verify', { code })
+// Administrator
+export const setUserEmail = (id, email) => api.patch(`/users/${id}/email`, { email })
+export const sendUserCode = id => api.post(`/users/${id}/send-code`)
+
+// ─── Notifications ──────────────────────────────────────────────
+export const getNotifications = (params = {}) => api.get('/notifications', { params })
+export const getUnreadCount = () => api.get('/notifications/unread-count')
+export const markNotificationRead = id => api.patch(`/notifications/${id}/read`)
+export const markAllNotificationsRead = () => api.patch('/notifications/read-all')
+export const getNotificationStreamTicket = () => api.post('/notifications/stream-ticket')
+export const markNotificationUnread = id => api.patch(`/notifications/${id}/unread`)
+
+// ─── Sign-out, forgot / reset password ──────────────────────────
+export const logoutApi = () => api.post('/auth/logout')
+export const forgotPassword = email => api.post('/auth/forgot-password', { email })
+export const checkResetToken = token => api.post('/auth/reset-password/check', { token })
+export const resetPassword = (token, newPassword) => api.post('/auth/reset-password', { token, newPassword })
+export const resetUserPassword = id => api.patch(`/users/${id}/password`)
+
+// ─── Activity log (audit trail of user actions) ─────────────────
+export const getActivityLogs = (params = {}) => api.get('/activity', { params })
+export const getActivityFilters = () => api.get('/activity/filters')
+export const verifyActivityLog = () => api.get('/activity/verify')
+
+// Sign out everywhere in the app (records the sign-out in the activity log first)
+export async function signOut() {
+  try { await logoutApi() } catch { /* already signed out */ }
+  localStorage.removeItem('token')
+  localStorage.removeItem('user')
+}

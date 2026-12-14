@@ -78,7 +78,7 @@ export default function Search() {
 
   return (
     <div className="animate-in">
-      <PageHeader title="Search Documents" sub="Full-text search across document contents and metadata" />
+      <PageHeader title="Search" sub="Type any word from the document, its title, number, office or type" />
 
       {error && <Alert type="error">{error}</Alert>}
 
