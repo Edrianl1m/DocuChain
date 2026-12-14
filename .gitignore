@@ -14,3 +14,14 @@ fabric-samples/
 # Server backups (contain secrets)
 backups/
 .deploy-staging/
+
+# Secrets and keys (keep the .env.example templates)
+.env.*
+!.env.example
+*.pem
+*.key
+**/keystore/
+
+# Scratch files and packed tarballs
+backend/bt-tmp.js
+*.tgz
